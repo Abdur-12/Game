@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Samurai Echo — Touch Friendly</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<style>
+  :root{
+    --bg1:#0f1620; --bg2:#15202b;
+    --ui-bg: rgba(255,255,255,0.03);
+    --accent: #4fb5ff;
+    --danger: #d94a3b;
+  }
+  html,body{height:100%;margin:0;background:linear-gradient(180deg,var(--bg1),var(--bg2));color:#ddd;font-family:Inter,Arial; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; touch-action:none;}
+  #gameCanvas{display:block;margin:0 auto; background:transparent; box-shadow:0 10px 30px rgba(0,0,0,.6); border:6px solid rgba(7,16,25,1); width:960px; height:600px; max-width:100vw; max-height:calc(100vh - 120px);}
+  #ui {width:960px;margin:10px auto;display:flex;justify-content:space-between;align-items:center;max-width:100vw;padding:0 8px;box-sizing:border-box}
+  .stat {background:var(--ui-bg);padding:8px 12px;border-radius:8px;font-size:13px;}
+  .hint{opacity:.9;font-size:13px}
+  footer{width:960px;margin:8px auto;color:#8899a6;text-align:right;font-size:12px;max-width:100vw;padding:0 8px;box-sizing:border-box}
+
+  /* Touch controls */
+  #touchControls{position:fixed;left:0;right:0;bottom:6px;pointer-events:none;z-index:40;max-width:100vw;}
+  .leftZone, .rightZone{pointer-events:none}
+  .joystick {
+    position:fixed; left:14px; bottom:18px; width:140px; height:140px; pointer-events:auto; z-index:41;
+    touch-action:none;
+  }
+  .stick-base {
+    position:absolute; left:0; top:0; width:140px; height:140px; border-radius:50%;
+    background: radial-gradient(circle at 35% 30%, rgba(255,255,255,0.03), rgba(0,0,0,0.18));
+    display:flex; align-items:center; justify-content:center; box-shadow: inset 0 6px 12px rgba(0,0,0,0.4);
+  }
+  .stick-knob {
+    position:absolute; left:50%; top:50%; width:58px; height:58px; margin-left:-29px; margin-top:-29px;
+    border-radius:50%; background: linear-gradient(180deg,#e9eef7,#c4dffb); box-shadow:0 6px 12px rgba(0,0,0,0.45);
+    transform: translate(0px,0px);
+    transition: transform 0.06s linear;
+  }
+
+  .buttons {
+    position:fixed; right:12px; bottom:12px; width:220px; display:flex; flex-direction:row; gap:8px; justify-content:flex-end; pointer-events:auto; z-index:41;
+  }
+  .col { display:flex; flex-direction:column; gap:8px; }
+  .btn {
+    -webkit-tap-highlight-color: rgba(0,0,0,0);
+    border-radius:14px; padding:10px 14px; font-weight:700; font-size:16px; border:none; outline:none;
+    box-shadow:0 6px 12px rgba(0,0,0,0.45);
+    color:#061018;
+  }
+  .big { width:110px; height:72px; background:#ffd98a; }
+  .big.heavy { background:#ffd18a; }
+  .small { width:100px; height:44px; background:#9ee7c6; }
+  .parry { background:#ffe19a; }
+
+  /* Mobile friendly text */
+  .hint.small { font-size:12px; opacity:0.85; }
+
+  /* make canvas and UI centered on narrow screens */
+  .wrap { display:flex; justify-content:center; align-items:flex-start; padding-top:6px; }
+
+  /* Hide joystick/buttons on desktop (but they still work if visible) */
+  @media (min-width:960px){
+    /* still keep controls visible for convenience; if you prefer hide on desktop, change pointer-events to none */
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <canvas id="gameCanvas" width="960" height="600"></canvas>
+</div>
+
+<div id="ui">
+  <div class="stat" id="hp">HP: 100</div>
+  <div class="stat" id="st">STAM: 100</div>
+  <div class="stat hint" id="combo">Combo: 0</div>
+  <div class="stat hint" id="score">Score: 0</div>
+</div>
+<footer>Controls: Joystick (bottom-left) • Light / Heavy / Dodge / Parry (bottom-right) • Tap anywhere to aim</footer>
+
+<!-- Touch controls overlay -->
+<div id="touchControls">
+  <div class="joystick" id="joystick">
+    <div class="stick-base"></div>
+    <div class="stick-knob" id="stickKnob"></div>
+  </div>
+
+  <div class="buttons" id="buttons">
+    <div class="col">
+      <button id="btn-heavy" class="btn big heavy" aria-label="Heavy Attack">HEAVY</button>
+      <button id="btn-parry" class="btn small parry" aria-label="Parry">PARRY</button>
+    </div>
+    <div class="col">
+      <button id="btn-light" class="btn big" aria-label="Light Attack">LIGHT</button>
+      <button id="btn-dodge" class="btn small" aria-label="Dodge">DODGE</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* Samurai Echo — Touch friendly edition
+   - virtual joystick bottom-left
+   - Light / Heavy / Dodge / Parry buttons bottom-right
+   - Tap / drag on canvas to aim
+   Works in Safari on iPad.
+*/
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const UI = {
+  hp: document.getElementById('hp'),
+  st: document.getElementById('st'),
+  combo: document.getElementById('combo'),
+  score: document.getElementById('score')
+};
+
+let WIDTH = canvas.width;
+let HEIGHT = canvas.height;
+
+/* --- Input --- */
+const input = {
+  keys: {},
+  mouse: {x: WIDTH/2, y: HEIGHT/2, down: false, rightDown: false},
+  touchStick: {x:0,y:0,active:false},
+  usingTouch: ('ontouchstart' in window) || (navigator.maxTouchPoints && navigator.maxTouchPoints>0)
+};
+
+// keyboard fallback
+window.addEventListener('keydown', e => { input.keys[e.key.toLowerCase()] = true; if (e.key === ' ') e.preventDefault(); });
+window.addEventListener('keyup', e => { input.keys[e.key.toLowerCase()] = false; });
+
+// mouse aim (desktop)
+canvas.addEventListener('mousemove', e => {
+  const rect = canvas.getBoundingClientRect();
+  input.mouse.x = (e.clientX - rect.left) * (canvas.width/rect.width);
+  input.mouse.y = (e.clientY - rect.top) * (canvas.height/rect.height);
+});
+canvas.addEventListener('mousedown', e => { if(e.button===0) input.mouse.down = true; if(e.button===2) input.mouse.rightDown = true; });
+canvas.addEventListener('mouseup', e => { if(e.button===0) input.mouse.down = false; if(e.button===2) input.mouse.rightDown = false; });
+canvas.addEventListener('contextmenu', e=> e.preventDefault());
+
+// audio context
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function beep(freq=440, length=0.06, vol=0.12){
+  try{
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type='sine';
+    o.frequency.value=freq;
+    g.gain.value = vol;
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start();
+    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + length);
+    o.stop(audioCtx.currentTime + length + 0.02);
+  }catch(e){}
+}
+
+/* --- Game state & core (based on desktop prototype) --- */
+let game = { running:true, lastTime:0, delta:0, player:null, enemies:[], particles:[], score:0, spawnTimer:0, combo:0, comboTimer:0 };
+
+/* Utilities */
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+function dist(a,b){ return Math.hypot(a.x-b.x, a.y-b.y); }
+function rand(min,max){ return Math.random()*(max-min)+min; }
+function angleTo(a,b){ return Math.atan2(b.y-a.y, b.x-a.x); }
+function angleDiff(a,b){ let d=a-b; while(d>Math.PI)d-=Math.PI*2; while(d<-Math.PI)d+=Math.PI*2; return d; }
+
+/* Player & Enemy classes (kept compact) */
+class Player {
+  constructor(){
+    this.x = WIDTH/2; this.y = HEIGHT/2;
+    this.radius = 16; this.speed = 190; this.facing = 0;
+    this.hp = 100; this.maxHp = 100;
+    this.stamina = 100; this.maxStamina = 100; this.staminaRegen = 18;
+    this.attackCooldown = 0; this.state='idle'; this.invulnerable=0;
+    this.combo=0; this.comboTime=0;
+  }
+  update(dt){
+    // movement: touchStick prioritized
+    let move = {x:0,y:0};
+    if(input.touchStick && (Math.abs(input.touchStick.x)>0.12 || Math.abs(input.touchStick.y)>0.12)){
+      move.x = input.touchStick.x;
+      move.y = input.touchStick.y;
+    } else {
+      if (input.keys['w'] || input.keys['arrowup']) move.y -= 1;
+      if (input.keys['s'] || input.keys['arrowdown']) move.y += 1;
+      if (input.keys['a'] || input.keys['arrowleft']) move.x -= 1;
+      if (input.keys['d'] || input.keys['arrowright']) move.x += 1;
+    }
+    const ml = Math.hypot(move.x, move.y);
+    if(ml>0){
+      move.x/=ml; move.y/=ml;
+      const sp = this.speed * (this.state==='dodging'?1.6:1);
+      this.x += move.x * sp * dt;
+      this.y += move.y * sp * dt;
+    }
+    const pad = 20;
+    this.x = clamp(this.x, pad, WIDTH-pad);
+    this.y = clamp(this.y, pad+30, HEIGHT-pad);
+
+    // aim: if touch aiming exists we already update input.mouse on touch events
+    this.facing = angleTo(this, input.mouse);
+
+    // stamina and cooldowns
+    if(this.stamina < this.maxStamina) this.stamina = clamp(this.stamina + this.staminaRegen*dt, 0, this.maxStamina);
+    if(this.invulnerable>0) this.invulnerable = Math.max(0, this.invulnerable - dt);
+    if(this.attackCooldown>0) this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+    if(this.comboTime>0){ this.comboTime = Math.max(0, this.comboTime - dt); if(this.comboTime===0) this.combo=0; }
+  }
+
+  canDodge(){ return this.stamina >= 20 && this.state !== 'dodging' && this.invulnerable === 0; }
+  dodge(){ if(!this.canDodge()) return; this.stamina -= 20; this.state='dodging'; this.invulnerable = 0.32; const push=140; this.x += Math.cos(this.facing)*push*0.016; this.y += Math.sin(this.facing)*push*0.016; beep(900,0.06,0.08); setTimeout(()=>{ if(this.state==='dodging') this.state='idle'; }, 260); }
+
+  lightAttack(){ if(this.stamina < 10) return; this.stamina -= 10; this.attackCooldown=0.28; this.state='attacking'; performAttack(this, {range:48,arc:Math.PI*0.66,damage:16,knock:60}); setTimeout(()=>{ if(this.state==='attacking') this.state='idle'; },220); beep(640,0.05,0.07); }
+  heavyAttack(){ if(this.stamina < 26) return; this.stamina -= 26; this.attackCooldown=0.5; this.state='attacking'; performAttack(this, {range:72,arc:Math.PI*0.98,damage:34,knock:120}); setTimeout(()=>{ if(this.state==='attacking') this.state='idle'; },380); beep(420,0.08,0.12); }
+  startParryWindow(){ this.state='parryWindow'; this.parryTimer=0.22; beep(1200,0.05,0.06); setTimeout(()=>{ if(this.state==='parryWindow') this.state='idle'; },260); }
+  takeDamage(amount){ if(this.invulnerable>0) return false; this.hp = Math.max(0, this.hp - amount); this.invulnerable = 0.5; spawnParticles(this.x,this.y,'blood',10); beep(180,0.14,0.14); if(this.hp<=0) gameOver(); return true; }
+}
+
+class Enemy {
+  constructor(x,y,level=1){
+    this.x=x; this.y=y; this.radius=14; this.speed=110 + (level-1)*12; this.hp = 30 + (level-1)*14; this.maxHp=this.hp;
+    this.state='idle'; this.attackTimer = rand(0.5,1.8); this.attackWindup=0; this.attackRange=60; this.attackArc=Math.PI*0.6;
+    this.damage = 14 + (level-1)*6; this.knock = 100; this.level = level; this.flash=0; this.stagger=0; this.invul=0;
+  }
+  update(dt){
+    if(this.invul>0) this.invul = Math.max(0, this.invul-dt);
+    if(this.stagger>0){ this.stagger = Math.max(0, this.stagger-dt); if(this.stagger<=0) this.state='idle'; return; }
+    const p = game.player; const d = dist(this,p); const ang = angleTo(this,p);
+    if(this.state==='idle'){ if(d > this.attackRange*0.8){ this.x += Math.cos(ang)*this.speed*dt; this.y += Math.sin(ang)*this.speed*dt; } this.attackTimer -= dt; if(this.attackTimer<=0 && d < this.attackRange*1.1){ this.state='charge'; this.attackWindup = 0.46 + Math.random()*0.28; this.flash=0; this.attackDir = ang + rand(-0.18,0.18); } else if(this.attackTimer<=0){ this.attackTimer = rand(0.7,1.8); } }
+    else if(this.state==='charge'){ this.attackWindup -= dt; this.flash = clamp(this.flash + dt*2.5,0,1); if(this.attackWindup<=0){ this.state='attack'; this.attackActive=0.18; this.flash=1; } }
+    else if(this.state==='attack'){ this.attackActive -= dt; const pd = dist(this,p); const a = this.attackDir; const diff = Math.abs(angleDiff(a, angleTo(this,p))); if(this.attackActive>0 && pd <= this.attackRange + 6 && diff <= this.attackArc/2){ if(!this.didHit){ this.didHit=true; if(p.state==='parryWindow' && p.invulnerable<=0){ this.stagger = 0.9; this.hp -= 18 + p.combo*3; spawnParticles(this.x,this.y,'spark',8); beep(1400,0.06,0.08); game.combo = Math.max(game.combo,0)+1; game.comboTimer = 1.6; game.score += 10 + 5*this.level; this.invul = 0.18; } else { if(p.invulnerable <= 0){ p.takeDamage(this.damage); p.x += Math.cos(a) * -this.knock * 0.008; p.y += Math.sin(a) * -this.knock * 0.008; this.didHit = true; } } } } if(this.attackActive<=0){ this.state='idle'; this.attackTimer = rand(0.8,1.8); this.didHit=false; this.flash=0; } }
+  }
+  takeDamage(amount){ if(this.invul>0) return; this.hp = Math.max(0, this.hp - amount); this.invul = 0.12; spawnParticles(this.x,this.y,'blood',12); if(this.hp<=0){ spawnParticles(this.x,this.y,'big',18); game.score += 50 * this.level; beep(260,0.16,0.14); this.dead = true; } }
+  draw(ctx){
+    ctx.save(); ctx.translate(this.x,this.y);
+    ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.beginPath(); ctx.ellipse(0,12,18,8,0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = this.invul>0 ? '#ffc9c9' : '#d94a3b';
+    ctx.beginPath(); ctx.arc(0,0,this.radius,0,Math.PI*2); ctx.fill();
+    if(this.flash>0){
+      ctx.strokeStyle = `rgba(255,60,60,${this.flash*0.9})`; ctx.lineWidth = 8; ctx.beginPath();
+      const a = this.attackDir || 0;
+      ctx.arc(0,0,this.attackRange, a - this.attackArc/2, a + this.attackArc/2); ctx.stroke();
+    }
+    const hpw = 34; ctx.fillStyle = '#222'; ctx.fillRect(-hpw/2, -28, hpw, 6); ctx.fillStyle = '#00d5a6'; ctx.fillRect(-hpw/2, -28, hpw * (this.hp/this.maxHp), 6);
+    ctx.restore();
+  }
+}
+
+/* particles + helper */
+function spawnParticles(x,y,type,count){ for(let i=0;i<count;i++){ game.particles.push({x,y,vx:rand(-120,120),vy:rand(-160,40),life:rand(0.4,0.9),age:0,size:rand(2,6),type}); } }
+
+/* attack resolution */
+function performAttack(player, opts){
+  const range = opts.range, arc = opts.arc, dmg = opts.damage, knock = opts.knock;
+  for(const e of game.enemies){ if(e.dead) continue; const d = dist(player, e); if(d <= range + e.radius){ const aTo = angleTo(player,e); const diff = Math.abs(angleDiff(player.facing, aTo)); if(diff <= arc/2){ e.takeDamage(dmg + player.combo*2); e.x += Math.cos(player.facing) * knock * 0.009; e.y += Math.sin(player.facing) * knock * 0.009; player.combo = (player.combo||0) + 1; player.comboTime = 1.8; game.combo = player.combo; game.comboTimer = 1.8; game.score += 12; spawnParticles(e.x,e.y,'spark',8); beep(880,0.04,0.06); } } }
+}
+
+/* init/reset & spawn */
+function resetGame(){ game.player = new Player(); game.enemies = []; game.particles = []; game.score=0; game.combo=0; game.comboTimer=0; game.spawnTimer = 0.8; game.running=true; for(let i=0;i<3;i++) spawnEnemy(); }
+function spawnEnemy(level=1){ const side = Math.floor(Math.random()*4); let x,y; if(side===0){ x = rand(-30, -6); y = rand(50, HEIGHT-50); } if(side===1){ x = rand(WIDTH+6, WIDTH+30); y = rand(50, HEIGHT-50); } if(side===2){ x = rand(50, WIDTH-50); y = rand(-20, -6); } if(side===3){ x = rand(50, WIDTH-50); y = rand(HEIGHT+6, HEIGHT+30); } game.enemies.push(new Enemy(x,y, level)); }
+
+/* game over */
+function gameOver(){ game.running = false; beep(120,0.8,0.12); }
+
+/* update & draw loop */
+function update(dt){
+  if(!game.running) return;
+  const p = game.player;
+  p.update(dt);
+
+  // parry on keyboard space
+  if(input.keys[' ']){ if(p.attackCooldown <= 0){ p.startParryWindow(); } input.keys[' '] = false; }
+
+  // enemies
+  for(const e of game.enemies) e.update(dt);
+  game.enemies = game.enemies.filter(e=>!e.dead);
+
+  // particles
+  for(const q of game.particles){ q.age += dt; q.x += q.vx*dt; q.y += q.vy*dt; q.vy += 220*dt; }
+  game.particles = game.particles.filter(p=>p.age < p.life);
+
+  // spawn
+  game.spawnTimer -= dt; if(game.spawnTimer <= 0){ spawnEnemy(1 + Math.floor(game.score/250)); game.spawnTimer = clamp(0.7 - Math.min(game.score/1500,0.45),0.45,1.4); }
+
+  if(game.enemies.length < 1 && Math.random() < 0.01) spawnEnemy(1 + Math.floor(game.score/400));
+
+  // UI
+  UI.hp.textContent = `HP: ${Math.round(p.hp)}`;
+  UI.st.textContent = `STAM: ${Math.round(p.stamina)}`;
+  UI.combo.textContent = `Combo: ${game.combo}`;
+  UI.score.textContent = `Score: ${game.score}`;
+
+  if(game.comboTimer > 0) game.comboTimer = Math.max(0, game.comboTimer - dt);
+  if(game.comboTimer === 0) game.combo = 0;
+}
+
+function draw(){
+  ctx.clearRect(0,0,WIDTH,HEIGHT);
+  ctx.fillStyle = '#0e1418'; ctx.fillRect(0,0,WIDTH,HEIGHT);
+  ctx.strokeStyle = 'rgba(255,255,255,0.02)'; ctx.lineWidth = 1;
+  for(let i=0;i<WIDTH;i+=48){ ctx.beginPath(); ctx.moveTo(i,0); ctx.lineTo(i,HEIGHT); ctx.stroke(); }
+  for(let j=0;j<HEIGHT;j+=48){ ctx.beginPath(); ctx.moveTo(0,j); ctx.lineTo(WIDTH,j); ctx.stroke(); }
+
+  for(const e of game.enemies) e.draw(ctx);
+
+  // player
+  const p = game.player;
+  ctx.save(); ctx.translate(p.x,p.y);
+  ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.beginPath(); ctx.ellipse(0,14,20,9,0,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle = p.invulnerable>0 ? '#ffdede' : '#4fb5ff';
+  ctx.beginPath(); ctx.arc(0,0,p.radius,0,Math.PI*2); ctx.fill();
+  ctx.save(); ctx.rotate(p.facing); ctx.fillStyle='#e9e6d8'; ctx.fillRect(18,-4,28,8); ctx.fillStyle='#a67f4b'; ctx.fillRect(6,-6,14,12); ctx.restore();
+  if(p.state==='parryWindow'){ ctx.strokeStyle='rgba(255,230,120,0.9)'; ctx.lineWidth=4; ctx.beginPath(); ctx.arc(0,0,p.radius+10,p.facing-0.9,p.facing+0.9); ctx.stroke(); }
+  ctx.restore();
+
+  // particles
+  for(const q of game.particles){
+    const life = q.age/q.life; ctx.globalAlpha = 1-life;
+    if(q.type==='blood') ctx.fillStyle='#b22'; else if(q.type==='spark') ctx.fillStyle='#ffd98a'; else ctx.fillStyle='#fff';
+    ctx.beginPath(); ctx.arc(q.x,q.y,q.size*(1-life),0,Math.PI*2); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  // HUD
+  ctx.strokeStyle='rgba(255,255,255,0.15)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(input.mouse.x, input.mouse.y, 8,0,Math.PI*2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(input.mouse.x-12,input.mouse.y); ctx.lineTo(input.mouse.x+12,input.mouse.y); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(input.mouse.x,input.mouse.y-12); ctx.lineTo(input.mouse.x,input.mouse.y+12); ctx.stroke();
+
+  ctx.fillStyle = '#11161a'; ctx.fillRect(14,12,220,18); ctx.fillStyle='#ff5b5b'; ctx.fillRect(14,12,220 * (p.hp/p.maxHp),18);
+  ctx.strokeStyle='rgba(0,0,0,0.4)'; ctx.strokeRect(14,12,220,18); ctx.fillStyle='#fff'; ctx.font='12px Inter,Arial'; ctx.fillText('Health',18,25);
+  ctx.fillStyle='#11161a'; ctx.fillRect(14,36,160,12); ctx.fillStyle='#6ee7b7'; ctx.fillRect(14,36,160 * (p.stamina/p.maxStamina),12); ctx.fillStyle='#fff'; ctx.font='11px Inter,Arial'; ctx.fillText('Stamina',18,45);
+
+  ctx.fillStyle='rgba(255,255,255,0.08)'; ctx.fillRect(WIDTH-220,12,200,52); ctx.fillStyle='#fff'; ctx.font='14px Inter,Arial';
+  ctx.fillText(`Score: ${game.score}`, WIDTH-208, 30); ctx.fillText(`Combo: ${game.combo}`, WIDTH-208, 50);
+
+  if(!game.running){ ctx.fillStyle='rgba(5,6,8,0.6)'; ctx.fillRect(0,0,WIDTH,HEIGHT); ctx.fillStyle='#fff'; ctx.font='36px Inter,Arial'; ctx.textAlign='center'; ctx.fillText('You fell in battle', WIDTH/2, HEIGHT/2 - 10); ctx.font='18px Inter,Arial'; ctx.fillText(`Final Score: ${game.score}`, WIDTH/2, HEIGHT/2 + 28); ctx.font='14px Inter,Arial'; ctx.fillText('Press R to restart', WIDTH/2, HEIGHT/2 + 56); ctx.textAlign='start'; }
+}
+
+/* main loop */
+function loop(ts){ if(!game.lastTime) game.lastTime = ts; const dt = Math.min(0.033,(ts - game.lastTime)/1000); game.lastTime = ts; update(dt); draw(); requestAnimationFrame(loop); }
+
+/* keyboard restart */
+window.addEventListener('keydown', e => { if(e.key.toLowerCase()==='r') resetGame(); });
+
+/* Touch / UI wiring */
+// joystick
+const joystick = document.getElementById('joystick');
+const knob = document.getElementById('stickKnob');
+let joyTouchId = null;
+const JOY_RADIUS = 56;
+
+function joyCenterCoords(){
+  const r = joystick.getBoundingClientRect();
+  return {x: r.left + r.width/2, y: r.top + r.height/2};
+}
+
+joystick.addEventListener('touchstart', (ev)=>{
+  ev.preventDefault();
+  if(joyTouchId !== null) return;
+  const t = ev.changedTouches[0];
+  joyTouchId = t.identifier;
+  const center = joyCenterCoords();
+  handleJoyMove(t, center);
+}, {passive:false});
+
+joystick.addEventListener('touchmove', (ev)=>{
+  ev.preventDefault();
+  if(joyTouchId === null) return;
+  const center = joyCenterCoords();
+  for(const t of ev.changedTouches){
+    if(t.identifier === joyTouchId){ handleJoyMove(t, center); break; }
+  }
+}, {passive:false});
+
+joystick.addEventListener('touchend', (ev)=>{
+  ev.preventDefault();
+  for(const t of ev.changedTouches){
+    if(t.identifier === joyTouchId){
+      joyTouchId = null;
+      knob.style.transform = `translate(0px,0px)`;
+      input.touchStick.x = 0; input.touchStick.y = 0; input.touchStick.active = false;
+      break;
+    }
+  }
+}, {passive:false});
+
+function handleJoyMove(t, center){
+  const dx = t.clientX - center.x;
+  const dy = t.clientY - center.y;
+  const d = Math.hypot(dx,dy);
+  const clamped = Math.min(d, JOY_RADIUS);
+  const nx = (d===0?0:dx/d) * clamped;
+  const ny = (d===0?0:dy/d) * clamped;
+  knob.style.transform = `translate(${nx}px, ${ny}px)`;
+  input.touchStick.x = nx / JOY_RADIUS; input.touchStick.y = ny / JOY_RADIUS;
+  input.touchStick.active = true;
+}
+
+// buttons
+const btnLight = document.getElementById('btn-light');
+const btnHeavy = document.getElementById('btn-heavy');
+const btnDodge = document.getElementById('btn-dodge');
+const btnParry = document.getElementById('btn-parry');
+
+function safeResumeAudio(){ if(audioCtx.state === 'suspended') audioCtx.resume().catch(()=>{}); }
+btnLight.addEventListener('touchstart', (e)=>{ e.preventDefault(); safeResumeAudio(); if(game.player) game.player.lightAttack(); }, {passive:false});
+btnHeavy.addEventListener('touchstart', (e)=>{ e.preventDefault(); safeResumeAudio(); if(game.player) game.player.heavyAttack(); }, {passive:false});
+btnDodge.addEventListener('touchstart', (e)=>{ e.preventDefault(); safeResumeAudio(); if(game.player) game.player.dodge(); }, {passive:false});
+btnParry.addEventListener('touchstart', (e)=>{ e.preventDefault(); safeResumeAudio(); if(game.player) game.player.startParryWindow(); }, {passive:false});
+
+// also add mouse support for buttons (desktop)
+btnLight.addEventListener('mousedown', (e)=>{ if(e.button===0) { if(game.player) game.player.lightAttack(); }});
+btnHeavy.addEventListener('mousedown', (e)=>{ if(e.button===0) { if(game.player) game.player.heavyAttack(); }});
+btnDodge.addEventListener('mousedown', (e)=>{ if(e.button===0) { if(game.player) game.player.dodge(); }});
+btnParry.addEventListener('mousedown', (e)=>{ if(e.button===0) { if(game.player) game.player.startParryWindow(); }});
+
+// tap/drag on canvas to aim
+canvas.addEventListener('touchstart', (ev)=>{
+  ev.preventDefault();
+  safeResumeAudio();
+  const t = ev.changedTouches[0];
+  const rect = canvas.getBoundingClientRect();
+  input.mouse.x = (t.clientX - rect.left) * (canvas.width/rect.width);
+  input.mouse.y = (t.clientY - rect.top) * (canvas.height/rect.height);
+}, {passive:false});
+canvas.addEventListener('touchmove', (ev)=>{
+  ev.preventDefault();
+  const t = ev.changedTouches[0];
+  const rect = canvas.getBoundingClientRect();
+  input.mouse.x = (t.clientX - rect.left) * (canvas.width/rect.width);
+  input.mouse.y = (t.clientY - rect.top) * (canvas.height/rect.height);
+}, {passive:false});
+
+// prevent page scroll when interacting
+document.addEventListener('touchmove', (e)=>{ /* allow canvas & joystick */ }, {passive:false});
+
+/* Start */
+resetGame();
+requestAnimationFrame(loop);
+
+</script>
+</body>
+</html>
